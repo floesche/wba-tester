@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import pyvisa
 
-from visa_retry import retry_operation
+from wba_tester.io.visa_retry import retry_operation
 
 LOGGER = logging.getLogger(__name__)
 

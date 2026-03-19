@@ -1,7 +1,7 @@
 [workspace]
-name = "siglent"
+name = "wba-tester"
 version = "0.1.0"
-description = "Siglent SDG 2122X Python driver"
+description = "WBA tester control and acquisition tooling"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
 
@@ -19,13 +19,13 @@ pyvisa = ">=1.14"
 pyvisa-py = ">=0.7"
 
 [tasks]
-ramp = "python ramp_experiment.py"
-plot = "python plot_recording.py"
+ramp = "PYTHONPATH=src python -m wba_tester.experiments.ramp_experiment"
+plot = "PYTHONPATH=src python -m wba_tester.plotting.plot_recording"
 lint = "ruff check ."
 format = "black ."
 format-check = "black --check ."
-typecheck = "mypy ."
-test = "pytest -q"
+typecheck = "PYTHONPATH=src mypy ."
+test = "PYTHONPATH=src pytest -q"
 
 [tasks.check]
 depends-on = ["lint", "format-check", "typecheck", "test"]

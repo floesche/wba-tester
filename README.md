@@ -1,6 +1,6 @@
-# Siglent SDG 2122X / Tektronix MDO3034 Lab Automation
+# WBA Tester / Lab Automation
 
-Python scripts for controlling a Siglent SDG 2122X function generator and a Tektronix MDO3034 oscilloscope over LAN.
+Python tooling for controlling a Siglent SDG 2122X function generator and a Tektronix MDO3034 oscilloscope over LAN.
 
 ## Hardware setup
 
@@ -50,12 +50,13 @@ Produces two figures:
 ## File overview
 
 ```
-sdg2122x.py          Siglent SDG 2122X driver (SCPI over TCP)
-mdo3034.py           Tektronix MDO3034 driver (SCPI over VXI-11)
-ramp_experiment.py   Ramp experiment script
-plot_recording.py    Plotting script
-data/                Recorded .npz files
-pixi.toml            Dependency manifest
+src/wba_tester/drivers/      Instrument drivers (Siglent SDG, Tektronix MDO)
+src/wba_tester/experiments/  Experiment workflows (ramp acquisition)
+src/wba_tester/plotting/     Plotting workflows
+src/wba_tester/io/           Shared IO utilities (retry helpers)
+tests/                       Unit tests
+data/                        Recorded .npz files
+pixi.toml                    Dependency and task manifest
 ```
 
 ## Quality tooling

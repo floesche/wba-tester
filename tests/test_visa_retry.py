@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from visa_retry import retry_operation
+from wba_tester.io.visa_retry import retry_operation
 
 
 def test_retry_operation_eventually_succeeds() -> None:

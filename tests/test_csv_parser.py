@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mdo3034 import parse_scope_csv_file
+from wba_tester.drivers.mdo3034 import parse_scope_csv_file
 
 
 def test_parse_scope_csv_file_reads_time_and_channels(tmp_path: Path) -> None:
