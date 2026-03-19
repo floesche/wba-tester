@@ -2,55 +2,22 @@
 Tektronix MDO3034 oscilloscope driver — SCPI over pyVISA (VXI-11).
 """
 
+from __future__ import annotations
+
+import logging
 import time
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyvisa
 
+from visa_retry import retry_operation
 
-def _parse_tektronix_csv(text: str) -> dict[str, np.ndarray]:
-    """
-    Parse a Tektronix SPREADSheet CSV waveform file (single- or multi-channel).
-
-    Finds the 'TIME,...' header row and reads all columns from there.
-    Returns a dict with key 't' for the time axis and one key per channel
-    (e.g. 'CH1', 'CH2') for the voltage arrays.
-    """
-    lines = text.strip().splitlines()
-    header_idx = next(
-        (i for i, line in enumerate(lines) if line.upper().startswith("TIME,")),
-        None,
-    )
-    if header_idx is None:
-        return {}
-
-    headers = [h.strip() for h in lines[header_idx].split(",")]
-    cols: list[list[float]] = [[] for _ in headers]
-
-    for line in lines[header_idx + 1:]:
-        parts = line.strip().split(",")
-        if len(parts) < len(headers):
-            continue
-        try:
-            for i in range(len(headers)):
-                cols[i].append(float(parts[i]))
-        except ValueError:
-            pass
-
-    if not cols[0]:
-        return {}
-
-    result: dict[str, np.ndarray] = {"t": np.array(cols[0])}
-    for i, h in enumerate(headers[1:], 1):
-        arr = np.array(cols[i])
-        if len(arr) > 0 and np.all(np.isnan(arr)):
-            print(f"  [scope] WARNING: all values for {h} are NaN "
-                  f"(channel may be clipped or off-screen)")
-        result[h] = arr
-    return result
+LOGGER = logging.getLogger(__name__)
 
 
-def parse_scope_csv_file(filepath: str) -> dict[str, np.ndarray]:
+def parse_scope_csv_file(filepath: str | Path) -> dict[str, np.ndarray]:
     """
     Parse a Tektronix SPREADSheet CSV waveform file from disk.
 
@@ -58,7 +25,8 @@ def parse_scope_csv_file(filepath: str) -> dict[str, np.ndarray]:
     Returns a dict with key 't' for the time axis and one key per channel
     (e.g. 'CH1', 'CH2').
     """
-    with open(filepath, "r") as f:
+    path = Path(filepath)
+    with path.open("r", encoding="ascii", errors="replace") as f:
         header_line_num = 0
         headers: list[str] = []
         for i, line in enumerate(f):
@@ -67,10 +35,12 @@ def parse_scope_csv_file(filepath: str) -> dict[str, np.ndarray]:
                 header_line_num = i
                 break
         else:
-            raise ValueError(f"No TIME header found in {filepath}")
+            raise ValueError(f"No TIME header found in {path}")
 
-    data = np.genfromtxt(
-        filepath, delimiter=",", skip_header=header_line_num + 1,
+    data: np.ndarray = np.genfromtxt(
+        path,
+        delimiter=",",
+        skip_header=header_line_num + 1,
         usecols=range(len(headers)),
     )
     if data.ndim == 1:
@@ -105,12 +75,23 @@ class MDO3034:
         t, v = scope.acquire_waveform(1)
     """
 
-    def __init__(self, host: str, timeout: float = 10.0):
+    def __init__(
+        self,
+        host: str,
+        timeout: float = 10.0,
+        retry_attempts: int = 3,
+    ):
         self.host = host
         self.timeout = timeout
-        self._rm = None
-        self._inst = None
+        self.retry_attempts = retry_attempts
+        self._rm: Any | None = None
+        self._inst: Any | None = None
         self._preamble: dict = {}  # ch -> cached scaling params
+
+    def _inst_required(self) -> Any:
+        if self._inst is None:
+            raise RuntimeError("Not connected. Call connect() first.")
+        return self._inst
 
     # ------------------------------------------------------------------
     # Connection
@@ -118,9 +99,11 @@ class MDO3034:
 
     def connect(self):
         """Open a VXI-11 connection to the instrument."""
-        self._rm = pyvisa.ResourceManager("@py")
-        self._inst = self._rm.open_resource(f"TCPIP0::{self.host}::INSTR")
-        self._inst.timeout = int(self.timeout * 1000)
+        rm = pyvisa.ResourceManager("@py")
+        inst = rm.open_resource(f"TCPIP0::{self.host}::INSTR")
+        self._rm = rm
+        self._inst = inst
+        inst.timeout = int(self.timeout * 1000)
         self.send("HEADER OFF")  # responses return plain values, no command prefix
 
     def disconnect(self):
@@ -149,15 +132,25 @@ class MDO3034:
 
     def send(self, cmd: str):
         """Send a SCPI command."""
-        if self._inst is None:
-            raise RuntimeError("Not connected. Call connect() first.")
-        self._inst.write(cmd)
+        inst = self._inst_required()
+        retry_operation(
+            lambda: inst.write(cmd),
+            operation_name=f"MDO write: {cmd}",
+            exceptions=(pyvisa.errors.VisaIOError,),
+            attempts=self.retry_attempts,
+            logger=LOGGER,
+        )
 
     def query(self, cmd: str) -> str:
         """Send a SCPI query and return the stripped response."""
-        if self._inst is None:
-            raise RuntimeError("Not connected. Call connect() first.")
-        return self._inst.query(cmd).strip()
+        inst = self._inst_required()
+        return retry_operation(
+            lambda: inst.query(cmd).strip(),
+            operation_name=f"MDO query: {cmd}",
+            exceptions=(pyvisa.errors.VisaIOError,),
+            attempts=self.retry_attempts,
+            logger=LOGGER,
+        )
 
     def idn(self) -> str:
         """Query and return the instrument identification string."""
@@ -171,8 +164,7 @@ class MDO3034:
         """Set the horizontal scale in seconds per division."""
         self.send(f"HORizontal:SCAle {sec_per_div}")
 
-    def setup_channel(self, ch, scale_v_div: float, offset_v: float = 0.0,
-                      coupling: str = "DC"):
+    def setup_channel(self, ch, scale_v_div: float, offset_v: float = 0.0, coupling: str = "DC"):
         """
         Configure a channel's vertical scale, DC offset, and coupling.
 
@@ -233,22 +225,23 @@ class MDO3034:
         self.send(f"DATA:SOURCE {c}")
 
         if c not in self._preamble:
-            self.send("DATA:ENCdg RIBinary")   # signed integer, MSB first
-            self.send("DATA:WIDth 2")          # 2 bytes per point (16-bit)
+            self.send("DATA:ENCdg RIBinary")  # signed integer, MSB first
+            self.send("DATA:WIDth 2")  # 2 bytes per point (16-bit)
             nr_pt = int(self.query("WFMOutpre:NR_PT?"))
             self.send("DATA:START 1")
             self.send(f"DATA:STOP {nr_pt}")
             self._preamble[c] = dict(
-                xincr = float(self.query("WFMOutpre:XINcr?")),
-                xzero = float(self.query("WFMOutpre:XZEro?")),
-                ymult = float(self.query("WFMOutpre:YMUlt?")),
-                yoff  = float(self.query("WFMOutpre:YOFf?")),
-                yzero = float(self.query("WFMOutpre:YZEro?")),
+                xincr=float(self.query("WFMOutpre:XINcr?")),
+                xzero=float(self.query("WFMOutpre:XZEro?")),
+                ymult=float(self.query("WFMOutpre:YMUlt?")),
+                yoff=float(self.query("WFMOutpre:YOFf?")),
+                yzero=float(self.query("WFMOutpre:YZEro?")),
             )
 
         p = self._preamble[c]
+        inst = self._inst_required()
         raw = np.array(
-            self._inst.query_binary_values(
+            inst.query_binary_values(
                 "CURVE?", datatype="h", is_big_endian=True, container=np.ndarray
             )
         )
@@ -295,42 +288,59 @@ class MDO3034:
         The resulting CSV has columns: TIME, CH1, CH2, ...
         """
         self.send("SAVe:WAVEform:FILEFormat SPREADSheet")
-        saved_timeout = self._inst.timeout
-        self._inst.timeout = int(timeout * 1000)
+        inst = self._inst_required()
+        saved_timeout = inst.timeout
+        inst.timeout = int(timeout * 1000)
         try:
             self.send(f'SAVe:WAVEform ALL,"{path}"')
             self.query("*OPC?")
         finally:
-            self._inst.timeout = saved_timeout
+            inst.timeout = saved_timeout
 
     def read_waveform_file(self, path: str) -> dict[str, np.ndarray]:
         """
         Transfer a saved CSV waveform file from the scope back to the PC.
         Returns a dict with 't' (time array) and one key per channel (e.g. 'CH1').
         """
-        self._inst.write(f'FILESystem:READFile "{path}"')
-        raw = self._inst.read_raw()
-        return _parse_tektronix_csv(raw.decode("ascii", errors="replace"))
+        local_path = Path("_scope_tmp_read.csv")
+        try:
+            self.transfer_file(path, str(local_path))
+            return parse_scope_csv_file(local_path)
+        finally:
+            if local_path.exists():
+                local_path.unlink()
 
-    def transfer_file(self, scope_path: str, local_path: str,
-                      timeout: float = 600.0):
+    def transfer_file(self, scope_path: str, local_path: str, timeout: float = 600.0):
         """
         Transfer a file from the scope's file system to a local path on the PC.
 
         Uses a large chunk size for efficient bulk transfer.
         Returns the number of bytes transferred.
         """
-        saved_timeout = self._inst.timeout
-        saved_chunk = self._inst.chunk_size
-        self._inst.timeout = int(timeout * 1000)
-        self._inst.chunk_size = 512 * 1024  # 512 KB for throughput
+        inst = self._inst_required()
+        saved_timeout = inst.timeout
+        saved_chunk = inst.chunk_size
+        inst.timeout = int(timeout * 1000)
+        inst.chunk_size = 512 * 1024  # 512 KB for throughput
         try:
-            self._inst.write(f'FILESystem:READFile "{scope_path}"')
-            raw = self._inst.read_raw()
+            retry_operation(
+                lambda: inst.write(f'FILESystem:READFile "{scope_path}"'),
+                operation_name=f"MDO write FILESystem:READFile {scope_path}",
+                exceptions=(pyvisa.errors.VisaIOError,),
+                attempts=self.retry_attempts,
+                logger=LOGGER,
+            )
+            raw = retry_operation(
+                inst.read_raw,
+                operation_name=f"MDO read_raw {scope_path}",
+                exceptions=(pyvisa.errors.VisaIOError,),
+                attempts=self.retry_attempts,
+                logger=LOGGER,
+            )
         finally:
-            self._inst.timeout = saved_timeout
-            self._inst.chunk_size = saved_chunk
-        with open(local_path, "wb") as f:
+            inst.timeout = saved_timeout
+            inst.chunk_size = saved_chunk
+        with Path(local_path).open("wb") as f:
             f.write(raw)
         return len(raw)
 

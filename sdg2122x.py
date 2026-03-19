@@ -2,10 +2,18 @@
 Siglent SDG 2122X Python driver — SCPI over pyVISA TCPIP SOCKET (port 5024).
 """
 
+from __future__ import annotations
+
+import logging
 import time
 from math import sqrt
+from typing import Any
 
 import pyvisa
+
+from visa_retry import retry_operation
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _ch(ch) -> str:
@@ -42,12 +50,24 @@ class SDG2122X:
         gen.ramp_amplitude_vrms(1, 0.1, 1.0, 5.0, steps=20)
     """
 
-    def __init__(self, host: str, port: int = 5024, timeout: float = 5.0):
+    def __init__(
+        self,
+        host: str,
+        port: int = 5024,
+        timeout: float = 5.0,
+        retry_attempts: int = 3,
+    ):
         self.host = host
         self.port = port
         self.timeout = timeout
-        self._rm = None
-        self._inst = None
+        self.retry_attempts = retry_attempts
+        self._rm: Any | None = None
+        self._inst: Any | None = None
+
+    def _inst_required(self) -> Any:
+        if self._inst is None:
+            raise RuntimeError("Not connected. Call connect() first.")
+        return self._inst
 
     # ------------------------------------------------------------------
     # Connection
@@ -55,11 +75,13 @@ class SDG2122X:
 
     def connect(self):
         """Open a pyVISA TCPIP SOCKET connection to the instrument."""
-        self._rm = pyvisa.ResourceManager("@py")
-        self._inst = self._rm.open_resource(f"TCPIP0::{self.host}::{self.port}::SOCKET")
-        self._inst.read_termination = "\n"
-        self._inst.write_termination = "\n"
-        self._inst.timeout = int(self.timeout * 1000)
+        rm = pyvisa.ResourceManager("@py")
+        inst = rm.open_resource(f"TCPIP0::{self.host}::{self.port}::SOCKET")
+        self._rm = rm
+        self._inst = inst
+        inst.read_termination = "\n"
+        inst.write_termination = "\n"
+        inst.timeout = int(self.timeout * 1000)
         self._drain(timeout_ms=500)  # flush welcome banner
 
     def disconnect(self):
@@ -88,27 +110,38 @@ class SDG2122X:
 
     def _drain(self, timeout_ms: int = 10):
         """Read and discard any unsolicited device response."""
-        saved = self._inst.timeout
-        self._inst.timeout = timeout_ms
+        inst = self._inst_required()
+        saved = inst.timeout
+        inst.timeout = timeout_ms
         try:
-            self._inst.read()
+            inst.read()
         except pyvisa.errors.VisaIOError:
             pass
         finally:
-            self._inst.timeout = saved
+            inst.timeout = saved
 
     def send(self, cmd: str):
         """Send a SCPI command and drain any unsolicited device response."""
-        if self._inst is None:
-            raise RuntimeError("Not connected. Call connect() first.")
-        self._inst.write(cmd)
+        inst = self._inst_required()
+        retry_operation(
+            lambda: inst.write(cmd),
+            operation_name=f"SDG write: {cmd}",
+            exceptions=(pyvisa.errors.VisaIOError,),
+            attempts=self.retry_attempts,
+            logger=LOGGER,
+        )
         self._drain()
 
     def query(self, cmd: str) -> str:
         """Send a SCPI query and return the response string."""
-        if self._inst is None:
-            raise RuntimeError("Not connected. Call connect() first.")
-        resp = self._inst.query(cmd).strip()
+        inst = self._inst_required()
+        resp = retry_operation(
+            lambda: inst.query(cmd).strip(),
+            operation_name=f"SDG query: {cmd}",
+            exceptions=(pyvisa.errors.VisaIOError,),
+            attempts=self.retry_attempts,
+            logger=LOGGER,
+        )
         # Device prepends '>> ' to all responses
         return resp[3:] if resp.startswith(">> ") else resp
 
@@ -160,18 +193,18 @@ class SDG2122X:
             delay       → DLY   (pulse)
         """
         _aliases = {
-            "wvtype":    ("WVTP",  str.upper),
-            "frequency": ("FRQ",   float),
-            "amplitude": ("AMP",   float),
-            "offset":    ("OFST",  float),
-            "phase":     ("PHSE",  float),
-            "duty":      ("DUTY",  float),
-            "stdev":     ("STDEV", float),
-            "mean":      ("MEAN",  float),
-            "width":     ("WIDTH", float),
-            "rise":      ("RISE",  float),
-            "fall":      ("FALL",  float),
-            "delay":     ("DLY",   float),
+            "wvtype": ("WVTP", str.upper),
+            "frequency": ("FRQ", float),
+            "amplitude": ("AMP", float),
+            "offset": ("OFST", float),
+            "phase": ("PHSE", float),
+            "duty": ("DUTY", float),
+            "stdev": ("STDEV", float),
+            "mean": ("MEAN", float),
+            "width": ("WIDTH", float),
+            "rise": ("RISE", float),
+            "fall": ("FALL", float),
+            "delay": ("DLY", float),
         }
 
         # AMPVRMS must be sent as a standalone BSWV command, not in a compound one
@@ -243,7 +276,14 @@ class SDG2122X:
     # RMS ramp
     # ------------------------------------------------------------------
 
-    def ramp_amplitude_vrms(self, ch, v_start: float, v_end: float, duration_s: float, steps: int = 50):
+    def ramp_amplitude_vrms(
+        self,
+        ch,
+        v_start: float,
+        v_end: float,
+        duration_s: float,
+        steps: int = 50,
+    ):
         """Linearly ramp amplitude from v_start to v_end Vrms over duration_s seconds."""
         if steps < 2:
             raise ValueError("steps must be >= 2")

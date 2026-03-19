@@ -9,6 +9,10 @@ platforms = ["linux-64"]
 python = ">=3.11"
 numpy = ">=1.24"
 matplotlib = ">=3.7"
+mypy = ">=1.11"
+ruff = ">=0.6"
+black = ">=24.8"
+pytest = ">=8.3"
 
 [pypi-dependencies]
 pyvisa = ">=1.14"
@@ -17,3 +21,11 @@ pyvisa-py = ">=0.7"
 [tasks]
 ramp = "python ramp_experiment.py"
 plot = "python plot_recording.py"
+lint = "ruff check ."
+format = "black ."
+format-check = "black --check ."
+typecheck = "mypy ."
+test = "pytest -q"
+
+[tasks.check]
+depends-on = ["lint", "format-check", "typecheck", "test"]

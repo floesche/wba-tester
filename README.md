@@ -25,7 +25,15 @@ pixi install
 pixi run ramp
 ```
 
-Configures both generator channels to a 200 Hz sine wave at 18 mVrms with a 100 mV DC offset. Then ramps CH1 from 18 → 40 mVrms over 3 s, holds for 3 s, ramps back, and repeats for CH2. All four oscilloscope channels are recorded continuously via binary transfer during the experiment. Data is saved to `./data/recording_YYYYMMDD_HHMMSS.npz`.
+Configures both generator channels to a 200 Hz sine wave at 18 mVrms with a 100 mV DC offset. Then ramps CH1 from 18 → 40 mVrms over 3 s, holds for 3 s, ramps back, and repeats for CH2.
+
+The scope runs a single-shot acquisition at 300 kS/s over 20 s (6 M points), saves waveforms to USB as CSV, then the script transfers that file to the PC, converts it to `.npz`, and removes the intermediate CSV by default.
+
+You can override settings via CLI flags or environment variables:
+
+```bash
+pixi run ramp -- --generator-host 10.103.40.93 --scope-host 10.103.40.94 --keep-csv
+```
 
 ### Plot a recording
 
@@ -36,8 +44,8 @@ pixi run plot data/recording_20260317_120000.npz     # specific file
 
 Produces two figures:
 
-- **Raw waveforms** — all captured snapshots overlaid and coloured by experiment time. CH1 & CH2 on top, CH3 & CH4 on the bottom.
-- **AC RMS amplitude over time** — shows the 18 → 40 mVrms ramp for each channel.
+- **Raw waveforms** — full acquisition trace (display-downsampled for speed). CH1 & CH2 on top, CH3 & CH4 on the bottom.
+- **AC RMS amplitude over time** — per-period AC RMS (200 Hz) smoothed over 0.1 s.
 
 ## File overview
 
@@ -48,4 +56,16 @@ ramp_experiment.py   Ramp experiment script
 plot_recording.py    Plotting script
 data/                Recorded .npz files
 pixi.toml            Dependency manifest
+```
+
+## Quality tooling
+
+All quality dependencies are managed by pixi.
+
+```bash
+pixi run lint        # ruff
+pixi run format      # black
+pixi run typecheck   # mypy
+pixi run test        # pytest
+pixi run check       # all checks above
 ```
