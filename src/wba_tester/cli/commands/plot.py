@@ -5,8 +5,8 @@ import logging
 
 from wba_tester.services.plotting_service import (
     add_plot_args,
-    config_from_args,
     plot_recording,
+    resolve_path_and_config,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 
 def handle(args: argparse.Namespace) -> int:
-    path, cfg = config_from_args(args)
+    path, cfg = resolve_path_and_config(args)
     plot_recording(path, cfg)
     LOGGER.info("Plot complete: %s", path)
     return 0

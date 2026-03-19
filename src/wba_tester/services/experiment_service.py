@@ -4,44 +4,73 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import time
+import tomllib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pyvisa
 
-from wba_tester.drivers.mdo3034 import MDO3034, parse_scope_csv_file
+from wba_tester.drivers.mdo3034 import MDO3034
 from wba_tester.drivers.sdg2122x import SDG2122X
 
 LOGGER = logging.getLogger(__name__)
 
+DEFAULT_CONFIG_PATH = Path("experiment.toml")
+
+
+@dataclass(frozen=True)
+class ChannelConfig:
+    name: str = ""
+    scale_v_div: float = 0.05
+    offset_v: float = 0.0
+
+
+DEFAULT_CHANNELS: dict[int, ChannelConfig] = {
+    1: ChannelConfig("CH1", 0.05, 0.0),
+    2: ChannelConfig("CH2", 0.05, 0.0),
+    3: ChannelConfig("CH3", 0.05, 0.0),
+    4: ChannelConfig("CH4", 0.05, 0.0),
+}
+
 
 @dataclass(frozen=True)
 class ExperimentConfig:
-    generator_host: str = os.getenv("SIGLENT_GEN_HOST", "10.103.40.93")
-    scope_host: str = os.getenv("SIGLENT_SCOPE_HOST", "10.103.40.94")
-    frequency_hz: float = float(os.getenv("SIGLENT_FREQ_HZ", "200"))
-    base_vrms: float = float(os.getenv("SIGLENT_BASE_VRMS", "0.018"))
-    peak_vrms: float = float(os.getenv("SIGLENT_PEAK_VRMS", "0.04"))
-    dc_offset_v: float = float(os.getenv("SIGLENT_OFFSET_V", "0.1"))
-    hold_s: float = float(os.getenv("SIGLENT_HOLD_S", "3.0"))
-    ramp_s: float = float(os.getenv("SIGLENT_RAMP_S", "3.0"))
-    ramp_steps: int = int(os.getenv("SIGLENT_RAMP_STEPS", "60"))
-    sample_rate: int = int(os.getenv("SIGLENT_SAMPLE_RATE", "300000"))
-    record_length: int = int(os.getenv("SIGLENT_RECORD_LENGTH", "6000000"))
-    usb_path: str = os.getenv("SIGLENT_SCOPE_USB_PATH", "E:/ramp_experiment.csv")
-    stabilization_s: float = float(os.getenv("SIGLENT_STABILIZE_S", "2.0"))
-    acquisition_timeout_s: float = float(os.getenv("SIGLENT_ACQ_TIMEOUT_S", "60.0"))
-    save_timeout_s: float = float(os.getenv("SIGLENT_SAVE_TIMEOUT_S", "120.0"))
-    transfer_timeout_s: float = float(os.getenv("SIGLENT_TRANSFER_TIMEOUT_S", "600.0"))
-    visa_timeout_s: float = float(os.getenv("SIGLENT_VISA_TIMEOUT_S", "10.0"))
-    visa_retry_attempts: int = int(os.getenv("SIGLENT_VISA_RETRIES", "3"))
-    data_dir: Path = Path(os.getenv("SIGLENT_DATA_DIR", "data"))
-    keep_csv: bool = False
+    # hardware
+    generator_host: str = "10.103.40.93"
+    scope_host: str = "10.103.40.94"
+    # signal
+    frequency_hz: float = 200.0
+    base_vrms: float = 0.018
+    peak_vrms: float = 0.04
+    dc_offset_v: float = 0.1
+    # ramp
+    hold_s: float = 3.0
+    ramp_s: float = 3.0
+    ramp_steps: int = 60
+    # scope
+    sample_rate: int = 300_000
+    record_length: int = 6_000_000
+    usb_path: str = "E:/ramp_experiment.csv"
+    # channels (not in __init__ default — set via factory)
+    channels: dict[int, ChannelConfig] = None  # type: ignore[assignment]
+    # timing
+    stabilization_s: float = 1.0
+    pre_experiment_s: float = 1.0
+    acquisition_timeout_s: float = 60.0
+    save_timeout_s: float = 120.0
+    transfer_timeout_s: float = 600.0
+    # visa
+    visa_timeout_s: float = 10.0
+    visa_retry_attempts: int = 3
+    # output
+    data_dir: Path = Path("data")
+
+    def __post_init__(self) -> None:
+        if self.channels is None:
+            object.__setattr__(self, "channels", dict(DEFAULT_CHANNELS))
 
     def validate(self) -> None:
         if self.sample_rate <= 0:
@@ -54,66 +83,93 @@ class ExperimentConfig:
             raise ValueError("base_vrms and peak_vrms must be > 0")
 
 
+# -- TOML loading ------------------------------------------------------------
+
+# Maps (section, key) in the TOML file to ExperimentConfig field names.
+_TOML_FIELD_MAP: dict[tuple[str, str], str] = {
+    ("hardware", "generator_host"): "generator_host",
+    ("hardware", "scope_host"): "scope_host",
+    ("signal", "frequency_hz"): "frequency_hz",
+    ("signal", "base_vrms"): "base_vrms",
+    ("signal", "peak_vrms"): "peak_vrms",
+    ("signal", "dc_offset_v"): "dc_offset_v",
+    ("ramp", "hold_s"): "hold_s",
+    ("ramp", "ramp_s"): "ramp_s",
+    ("ramp", "ramp_steps"): "ramp_steps",
+    ("scope", "sample_rate"): "sample_rate",
+    ("scope", "record_length"): "record_length",
+    ("scope", "usb_path"): "usb_path",
+    ("timing", "stabilization_s"): "stabilization_s",
+    ("timing", "pre_experiment_s"): "pre_experiment_s",
+    ("timing", "acquisition_timeout_s"): "acquisition_timeout_s",
+    ("timing", "save_timeout_s"): "save_timeout_s",
+    ("timing", "transfer_timeout_s"): "transfer_timeout_s",
+    ("visa", "timeout_s"): "visa_timeout_s",
+    ("visa", "retry_attempts"): "visa_retry_attempts",
+    ("output", "data_dir"): "data_dir",
+}
+
+
+def _load_toml(path: Path) -> dict[str, Any]:
+    """Read a TOML config file and flatten it into ExperimentConfig kwargs."""
+    with open(path, "rb") as f:
+        raw = tomllib.load(f)
+
+    kwargs: dict[str, Any] = {}
+    for (section, key), field in _TOML_FIELD_MAP.items():
+        if section in raw and key in raw[section]:
+            value = raw[section][key]
+            if field == "data_dir":
+                value = Path(value)
+            kwargs[field] = value
+
+    # Parse [channels.ch1] … [channels.ch4]
+    if "channels" in raw:
+        channels = dict(DEFAULT_CHANNELS)
+        for ch_num in (1, 2, 3, 4):
+            ch_key = f"ch{ch_num}"
+            if ch_key in raw["channels"]:
+                ch_raw = raw["channels"][ch_key]
+                channels[ch_num] = ChannelConfig(
+                    name=ch_raw.get("name", DEFAULT_CHANNELS[ch_num].name),
+                    scale_v_div=ch_raw.get("scale_v_div", DEFAULT_CHANNELS[ch_num].scale_v_div),
+                    offset_v=ch_raw.get("offset_v", DEFAULT_CHANNELS[ch_num].offset_v),
+                )
+        kwargs["channels"] = channels
+
+    return kwargs
+
+
+def load_config(config_path: Path | None = None) -> ExperimentConfig:
+    """Build an ExperimentConfig from the TOML file (or defaults)."""
+    path = config_path or DEFAULT_CONFIG_PATH
+    kwargs: dict[str, Any] = {}
+    if path.exists():
+        LOGGER.info("Loading config from %s", path)
+        kwargs = _load_toml(path)
+    elif config_path is not None:
+        raise FileNotFoundError(f"Config file not found: {config_path}")
+
+    cfg = ExperimentConfig(**kwargs)
+    cfg.validate()
+    return cfg
+
+
+# -- CLI integration ----------------------------------------------------------
+
+
 def add_experiment_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--generator-host", default=ExperimentConfig.generator_host)
-    parser.add_argument("--scope-host", default=ExperimentConfig.scope_host)
-    parser.add_argument("--frequency-hz", type=float, default=ExperimentConfig.frequency_hz)
-    parser.add_argument("--base-vrms", type=float, default=ExperimentConfig.base_vrms)
-    parser.add_argument("--peak-vrms", type=float, default=ExperimentConfig.peak_vrms)
-    parser.add_argument("--dc-offset-v", type=float, default=ExperimentConfig.dc_offset_v)
-    parser.add_argument("--hold-s", type=float, default=ExperimentConfig.hold_s)
-    parser.add_argument("--ramp-s", type=float, default=ExperimentConfig.ramp_s)
-    parser.add_argument("--ramp-steps", type=int, default=ExperimentConfig.ramp_steps)
-    parser.add_argument("--sample-rate", type=int, default=ExperimentConfig.sample_rate)
-    parser.add_argument("--record-length", type=int, default=ExperimentConfig.record_length)
-    parser.add_argument("--usb-path", default=ExperimentConfig.usb_path)
-    parser.add_argument("--stabilization-s", type=float, default=ExperimentConfig.stabilization_s)
     parser.add_argument(
-        "--acquisition-timeout-s",
-        type=float,
-        default=ExperimentConfig.acquisition_timeout_s,
+        "-c",
+        "--config",
+        type=Path,
+        default=None,
+        help=f"Path to experiment TOML config (default: {DEFAULT_CONFIG_PATH})",
     )
-    parser.add_argument("--save-timeout-s", type=float, default=ExperimentConfig.save_timeout_s)
-    parser.add_argument(
-        "--transfer-timeout-s",
-        type=float,
-        default=ExperimentConfig.transfer_timeout_s,
-    )
-    parser.add_argument("--visa-timeout-s", type=float, default=ExperimentConfig.visa_timeout_s)
-    parser.add_argument(
-        "--visa-retry-attempts",
-        type=int,
-        default=ExperimentConfig.visa_retry_attempts,
-    )
-    parser.add_argument("--data-dir", type=Path, default=ExperimentConfig.data_dir)
-    parser.add_argument("--keep-csv", action="store_true")
 
 
 def config_from_args(args: argparse.Namespace) -> ExperimentConfig:
-    cfg = ExperimentConfig(
-        generator_host=args.generator_host,
-        scope_host=args.scope_host,
-        frequency_hz=args.frequency_hz,
-        base_vrms=args.base_vrms,
-        peak_vrms=args.peak_vrms,
-        dc_offset_v=args.dc_offset_v,
-        hold_s=args.hold_s,
-        ramp_s=args.ramp_s,
-        ramp_steps=args.ramp_steps,
-        sample_rate=args.sample_rate,
-        record_length=args.record_length,
-        usb_path=args.usb_path,
-        stabilization_s=args.stabilization_s,
-        acquisition_timeout_s=args.acquisition_timeout_s,
-        save_timeout_s=args.save_timeout_s,
-        transfer_timeout_s=args.transfer_timeout_s,
-        visa_timeout_s=args.visa_timeout_s,
-        visa_retry_attempts=args.visa_retry_attempts,
-        data_dir=args.data_dir,
-        keep_csv=args.keep_csv,
-    )
-    cfg.validate()
-    return cfg
+    return load_config(config_path=args.config)
 
 
 def _ramp_channel(gen: SDG2122X, ch: int, cfg: ExperimentConfig) -> None:
@@ -141,7 +197,6 @@ def run_experiment(cfg: ExperimentConfig) -> Path:
     cfg.data_dir.mkdir(exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     local_csv = cfg.data_dir / f"recording_{timestamp}.csv"
-    npz_path = cfg.data_dir / f"recording_{timestamp}.npz"
     scope_usb_written = False
     local_csv_written = False
 
@@ -180,19 +235,24 @@ def run_experiment(cfg: ExperimentConfig) -> Path:
                 )
 
             scope.setup_horizontal(cfg.sample_rate, cfg.record_length)
-            for ch in (1, 2):
-                scope.setup_channel(ch, scale_v_div=0.05, offset_v=cfg.dc_offset_v)
+            for ch_num, ch_cfg in cfg.channels.items():
+                scope.setup_channel(
+                    ch_num, scale_v_div=ch_cfg.scale_v_div, offset_v=ch_cfg.offset_v
+                )
             LOGGER.info(
                 "Scope setup: %.0f kS/s, %.2f s window",
                 cfg.sample_rate / 1e3,
                 cfg.record_length / cfg.sample_rate,
             )
 
-            LOGGER.info("Waiting %.1f s before acquisition", cfg.stabilization_s)
+            LOGGER.info("Waiting %.1f s for signal stabilization", cfg.stabilization_s)
             time.sleep(cfg.stabilization_s)
 
             scope.start_single_acquisition()
             LOGGER.info("Single-shot acquisition started")
+
+            LOGGER.info("Pre-experiment buffer: %.1f s", cfg.pre_experiment_s)
+            time.sleep(cfg.pre_experiment_s)
 
             for ch in (1, 2):
                 _ramp_channel(gen, ch, cfg)
@@ -227,18 +287,5 @@ def run_experiment(cfg: ExperimentConfig) -> Path:
     if not local_csv_written:
         raise RuntimeError("CSV transfer failed; no local file available")
 
-    LOGGER.info("Parsing %s", local_csv)
-    waveforms = parse_scope_csv_file(local_csv)
-    npz_data: dict[str, Any] = {"t": waveforms["t"]}
-    for key in ("CH1", "CH2", "CH3", "CH4"):
-        if key in waveforms:
-            npz_data[key.lower()] = waveforms[key]
-
-    np.savez(file=npz_path, **npz_data)
-    LOGGER.info("Saved %s", npz_path)
-
-    if not cfg.keep_csv and local_csv.exists():
-        local_csv.unlink()
-        LOGGER.info("Deleted intermediate CSV %s", local_csv)
-
-    return npz_path
+    LOGGER.info("Recording saved: %s", local_csv)
+    return local_csv

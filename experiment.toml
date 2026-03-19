@@ -1,0 +1,73 @@
+# WBA-Tester experiment configuration
+# Used by: pixi run ramp, pixi run plot
+# Override with: pixi run ramp -- --config other.toml
+
+[hardware]
+generator_host = "10.103.40.93"
+scope_host = "10.103.40.94"
+
+[signal]
+frequency_hz = 200.0
+base_vrms = 0.018        # 18 mVrms
+peak_vrms = 0.040        # 40 mVrms
+dc_offset_v = 0.100        # 100 mV
+
+[ramp]
+hold_s = 3.0
+ramp_s = 3.0
+ramp_steps = 60
+
+[scope]
+sample_rate = 300_000      # 300 kS/s
+record_length = 6_000_000  # 6 M points (20 s @ 300 kS/s)
+usb_path = "E:/ramp_experiment.csv"
+
+[channels.ch1]
+name = "L"
+scale_v_div = 0.1         # V/div on scope
+offset_v = 0.1            # V, scope channel offset
+
+[channels.ch2]
+name = "R"
+scale_v_div = 0.1
+offset_v = 0.1
+
+[channels.ch3]
+name = "L+R"
+scale_v_div = 0.2
+offset_v = 0.2
+
+[channels.ch4]
+name = "L-R"
+scale_v_div = 0.1
+offset_v = 0.0
+
+[timing]
+stabilization_s = 1.0          # wait before acquisition for signal settling
+pre_experiment_s = 1.0         # recording buffer before ramps start
+acquisition_timeout_s = 60.0
+save_timeout_s = 120.0
+transfer_timeout_s = 600.0
+
+[visa]
+timeout_s = 10.0
+retry_attempts = 3
+
+[output]
+data_dir = "data"
+
+[plot.raw_top]
+y_min = 0.0             # mV — CH1 & CH2
+y_max = 500.0
+
+[plot.raw_bottom]
+y_min = -300.0             # mV — CH3 & CH4
+y_max = 600.0
+
+[plot.rms_top]
+y_min = 0.0                # mVrms — CH1 & CH2
+y_max = 0.6
+
+[plot.rms_bottom]
+y_min = 0.0                # mVrms — CH3 & CH4
+y_max = 0.6
