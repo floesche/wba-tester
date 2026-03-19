@@ -19,8 +19,8 @@ pyvisa = ">=1.14"
 pyvisa-py = ">=0.7"
 
 [tasks]
-ramp = "PYTHONPATH=src python -m wba_tester.experiments.ramp_experiment"
-plot = "PYTHONPATH=src python -m wba_tester.plotting.plot_recording"
+ramp = "PYTHONPATH=src python -m wba_tester.cli.main ramp"
+plot = "PYTHONPATH=src python -m wba_tester.cli.main plot"
 lint = "ruff check ."
 format = "black ."
 format-check = "black --check ."

@@ -50,10 +50,14 @@ Produces two figures:
 ## File overview
 
 ```
-src/wba_tester/drivers/      Instrument drivers (Siglent SDG, Tektronix MDO)
-src/wba_tester/experiments/  Experiment workflows (ramp acquisition)
-src/wba_tester/plotting/     Plotting workflows
-src/wba_tester/io/           Shared IO utilities (retry helpers)
+src/wba_tester/cli/           CLI-first interface (`wba-tester ramp|plot`)
+src/wba_tester/cli/commands/  Subcommands
+src/wba_tester/services/      Business logic services
+src/wba_tester/drivers/       Instrument drivers (Siglent SDG, Tektronix MDO)
+src/wba_tester/experiments/   Compatibility module wrappers
+src/wba_tester/plotting/      Compatibility module wrappers
+src/wba_tester/io/            Shared IO utilities (retry helpers)
+src/wba_tester/models/        Shared models (extension point)
 tests/                       Unit tests
 data/                        Recorded .npz files
 pixi.toml                    Dependency and task manifest
