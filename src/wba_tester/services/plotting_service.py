@@ -143,7 +143,7 @@ def plot_recording(path: Path, cfg: PlotConfig | None = None) -> None:
     data = _load_data(path)
     t = data["t"]
     if t.ndim != 1 or len(t) < 2:
-        raise ValueError("Invalid t axis in npz data.")
+        raise ValueError("Invalid t axis in data.")
 
     dt = float(t[1] - t[0])
     period_samples = int(round(1.0 / (dt * cfg.signal_freq_hz)))
